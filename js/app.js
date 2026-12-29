@@ -50,6 +50,7 @@ let isBrowsing = false; // 回看模式：做完所有题后从完成页「回�
 let isTrophyRedo = false; // 从完成页「回看今日错题」进入的重做模式：底部始终显示返回，直接回完成页
 let trophyRedoIds = []; // 完成页「今日错题」按钮对应的题目 id，重做答对后本次完成页仍保留入口
 let sessionAtTrophy = false; // 当前会话停在完成页：刷新后仍显示奖杯，而不是误入错题重做
+let midReviewRedoReturn = null; // 主题目还没做完时提前进入错题重做：记住从哪道主题目出发，返回/做完后回到那里
 let reviewSessionDate = ''; // 当前复习会话的日期。跨天时不能跟着系统日期变，否则会漏掉今天到期的题
 let reviewAutoTimer = null; // 复习答对后自动跳下一题的定时器
 const REVIEW_AUTO_NEXT_DELAY = 400; // 让「回答正确」先露一下，再自动跳题
@@ -237,6 +238,7 @@ function saveSession() {
     atTrophy: sessionAtTrophy,
     trophyRedo: isTrophyRedo,
     browsing: isBrowsing,
+    midRedoReturn: midReviewRedoReturn,
     index: reviewIndex,
     items: reviewQueue.map((it) => ({
       id: it.q.id,
@@ -288,6 +290,9 @@ function restoreSession(saved, all) {
     .forEach((it, i) => { it.seq = i; });
   // 会话是整份快照，别的标签页可能今天已经作答；以数据库为准纠正旧 pending，避免一天推进两轮
   reviewQueue.forEach((it) => {
+    // 只纠正主题目：错题重做项是独立的一次练习，数据库 last_result 是主题目结果，
+    // 不能用它把待重做项误改成已做（否则提前回顾错题后刷新就看不到“剩 N 题”）。
+    if (it.kind !== 'main') return;
     const q = it.q;
     if (it.status === 'pending' && q.last_reviewed === reviewSessionDate &&
         (q.last_result === 'correct' || q.last_result === 'wrong')) {
@@ -301,6 +306,9 @@ function restoreSession(saved, all) {
   const savedIndex = typeof saved.index === 'number' ? saved.index : 0;
   reviewIndex = Math.max(0, Math.min(savedIndex, reviewQueue.length - 1));
   isBrowsing = saved.browsing === true && saved.atTrophy !== true;
+  midReviewRedoReturn = Number.isInteger(saved.midRedoReturn)
+    ? Math.max(0, Math.min(saved.midRedoReturn, reviewQueue.length - 1))
+    : null;
   return true;
 }
 
@@ -1906,6 +1914,7 @@ async function loadReview() {
   $('#review-empty').classList.add('hidden');
   isBrowsing = false;
   isTrophyRedo = false;
+  midReviewRedoReturn = null;
   trophyRedoIds = [];
   const all = await dbGetAll();
   const today = fmtDate(new Date());
@@ -1924,9 +1933,11 @@ async function loadReview() {
     resumedAtTrophy = true;
     sessionAtTrophy = true;
     isTrophyRedo = false;
+    midReviewRedoReturn = null;
   } else {
     sessionAtTrophy = false;
     isTrophyRedo = resumedTrophyRedo;
+    if (isTrophyRedo || resumedBrowsing) midReviewRedoReturn = null;
   }
   ensureDoneToday(all, today);
   if (resumedAtTrophy) {
@@ -2016,17 +2027,28 @@ function nextButtonLabel() {
 // 统一刷新底部/侧边按钮的显示与文字
 function refreshBottomBar() {
   const hasPendingNow = reviewQueue.some((x) => x.status === 'pending');
+  const cur = currentItem();
+  const inMidReviewRedo = midReviewRedoReturn !== null && cur && cur.kind === 'redo' && !isTrophyRedo && !isBrowsing;
   // 完成页「回看今日错题」是重做模式：即使还有待做也保留返回，随时回完成页
-  $('#review-back').classList.toggle('hidden', hasPendingNow && !isTrophyRedo && !isBrowsing);
+  $('#review-back').classList.toggle('hidden', !inMidReviewRedo && hasPendingNow && !isTrophyRedo && !isBrowsing);
   $('#next-question').classList.toggle('hidden', !shouldShowNext());
   const label = $('#next-question .side-label');
   if (label) label.textContent = nextButtonLabel();
+  const wrongBtn = $('#review-wrong-now-btn');
+  if (wrongBtn) {
+    const redoPending = pendingRedoCount();
+    const showWrongNow = !isBrowsing && !isTrophyRedo && cur && cur.kind === 'main' && redoPending > 0;
+    wrongBtn.classList.toggle('hidden', !showWrongNow);
+    $('#review-wrong-now-count').textContent = String(redoPending);
+  }
 }
 
 function renderQuestion() {
   clearReviewAutoTimer();
   const it = currentItem();
   if (!it) { showReviewComplete(); return; }
+  // 回到主题目后，提前进入错题重做的“返回位置”就失效了
+  if (it.kind === 'main' && midReviewRedoReturn !== null) midReviewRedoReturn = null;
   const q = it.q;
 
   // 切题时收起上一条笔记的编辑器，避免上题的文字被存到下一题
@@ -2313,9 +2335,42 @@ function reviewNextHint(q) {
   return `将在 ${days} 天后复习（${q.next_review}）`;
 }
 
+// 主题目还没做完时，随时跳到已经做错的题去重做；返回或重做全部完成后再回到刚才的主题目。
+function openMidReviewWrong() {
+  if (isBrowsing || isTrophyRedo) return;
+  const cur = currentItem();
+  if (!cur || cur.kind !== 'main') return;
+  const pending = reviewQueue.filter((x) => x.kind === 'redo' && x.status === 'pending');
+  if (pending.length === 0) return toast('目前没有待回顾的错题', false);
+  if (!confirmReviewNoteLeave()) return;
+  midReviewRedoReturn = reviewIndex;
+  reviewIndex = reviewQueue.indexOf(pending[0]);
+  $('#review-empty').classList.add('hidden');
+  $('#review-box').classList.remove('hidden');
+  renderQuestion();
+  updateReviewStats();
+  saveSession();
+}
+
+function exitMidReviewWrong() {
+  if (midReviewRedoReturn === null) return;
+  const back = Math.max(0, Math.min(midReviewRedoReturn, reviewQueue.length - 1));
+  midReviewRedoReturn = null;
+  let next = -1;
+  for (let i = back; i < reviewQueue.length; i++) {
+    if (reviewQueue[i].kind === 'main' && reviewQueue[i].status === 'pending') { next = i; break; }
+  }
+  if (next < 0) next = reviewQueue.findIndex((x) => x.kind === 'main' && x.status === 'pending');
+  reviewIndex = next >= 0 ? next : back;
+  renderQuestion();
+  updateReviewStats();
+  saveSession();
+}
+
 // 完成页「回看今日错题」：把今天做错的题加入重做队列，进入重做模式。
 // 复用已有的待重做项，避免同一题因重复进入而堆出多条灰色序号。
 function openTrophyRedo(ids, all) {
+  midReviewRedoReturn = null;
   const questions = ids
     .map((id) => all.find((q) => q.id === id))
     .filter(Boolean);
@@ -2352,6 +2407,7 @@ async function showReviewComplete() {
   clearReviewAutoTimer();
   isBrowsing = false;
   isTrophyRedo = false;
+  midReviewRedoReturn = null;
   let all;
   try {
     all = await dbGetAll();
@@ -2633,6 +2689,26 @@ function advanceReview() {
     return;
   }
 
+  // 提前进入的错题重做已经全部做完：回到主题目刚才的位置，而不是重新从第一道主题目开始。
+  if (midReviewRedoReturn !== null && currentItem() && currentItem().kind === 'redo' && pendingRedoCount() === 0) {
+    const back = Math.max(0, Math.min(midReviewRedoReturn, reviewQueue.length - 1));
+    midReviewRedoReturn = null;
+    let resume = -1;
+    for (let i = back; i < reviewQueue.length; i++) {
+      if (reviewQueue[i].kind === 'main' && reviewQueue[i].status === 'pending') { resume = i; break; }
+    }
+    if (resume < 0) resume = reviewQueue.findIndex((x) => x.kind === 'main' && x.status === 'pending');
+    if (resume >= 0) {
+      reviewIndex = resume;
+      renderQuestion();
+      updateReviewStats();
+    } else {
+      showReviewComplete();
+      updateReviewStats();
+    }
+    return;
+  }
+
   // 正常复习：只跳到下一道“未做”的题，不落在已判分的题上。
   // 否则错题重做做完一遍后，可能停在一条旧的错误记录上，看到的还是上次的错误界面。
   let next = -1;
@@ -2675,6 +2751,7 @@ function scheduleReviewAutoNext() {
 }
 
 $('#next-question').addEventListener('click', advanceReview);
+$('#review-wrong-now-btn').addEventListener('click', openMidReviewWrong);
 
 $('#prev-question').addEventListener('click', () => {
   const it = reviewQueue[reviewIndex];
@@ -2807,6 +2884,10 @@ function removeQuestionFromQueue(qid) {
 
 // 回看/完成浏览时的「返回」按钮：和手机返回键一样退回完成页
 $('#review-back').addEventListener('click', () => {
+  if (midReviewRedoReturn !== null && currentItem() && currentItem().kind === 'redo') {
+    exitMidReviewWrong();
+    return;
+  }
   if (backHandlers.length > 0) history.back(); // 走 popstate → exitBrowse
   else exitBrowse();
 });

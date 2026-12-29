@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
@@ -255,6 +255,7 @@
           <div class="flex items-center justify-between text-xs text-slate-400 mb-3">
             <span id="review-progress"></span>
             <div class="flex items-center gap-2">
+              <button id="review-wrong-now-btn" type="button" class="hidden text-xs font-medium px-2.5 py-1 rounded-full bg-amber-50 text-amber-700 border border-amber-200 hover:bg-amber-100 transition" title="现在就去重做已经做错的题"><i class="fa fa-rotate-left mr-1"></i>回顾错题（<span id="review-wrong-now-count">0</span>）</button>
               <button id="review-subject-btn" class="text-slate-400 hover:text-primary-500 transition hidden" title="设置科目"><i class="fa fa-tag"></i></button>
             </div>
           </div>
@@ -539,7 +540,6 @@
   <div id="toast" class="fixed bottom-6 left-1/2 -translate-x-1/2 bg-slate-800 text-white px-5 py-2.5 rounded-lg shadow-lg text-sm opacity-0 transition pointer-events-none z-50"></div>
 
   <script src="js/bank_data.js?v=1"></script>
-  <script src="js/app.js?v=176"></script>
+  <script src="js/app.js?v=177"></script>
 </body>
 </html>
-
